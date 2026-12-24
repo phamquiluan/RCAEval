@@ -41,14 +41,33 @@ SYSTEM_PROMPTS = {"1": SYSTEM_PROMPT_V1, "2": SYSTEM_PROMPT_V2}
 SYSTEM_PROMPT = SYSTEM_PROMPTS[PROMPT_VERSION]
 
 
-def system_prompt(version=PROMPT_VERSION):
+# what changes for a task from `export --on-call`; the rest of the prompt is shared
+ON_CALL = [
+    ("A fault was injected into one service at a known time; your job is to find the root cause.",
+     "An alert has fired. The fault behind it started in one service some minutes earlier, and nobody knows exactly "
+     "when; your job is to find the root cause."),
+    ("after the inject time", "around the alert time"),
+]
+
+
+def system_prompt(version=PROMPT_VERSION, task=None):
     if version not in SYSTEM_PROMPTS:
         raise ValueError(f"unknown prompt version {version!r}; choose one of {', '.join(SYSTEM_PROMPTS)}")
-    return SYSTEM_PROMPTS[version]
+    prompt = SYSTEM_PROMPTS[version]
+    if task and "alert_time" in task:
+        for old, new in ON_CALL:
+            prompt = prompt.replace(old, new)
+    return prompt
 
 
 def case_prompt(task):
     telemetry = ", ".join(sorted(task["files"]))
+    if "alert_time" in task:
+        return (
+            f"Case {task['case_id']}: an alert fired on the {task['system']} system at {task['alert_time']} (Unix "
+            f"seconds). You have telemetry from {task['window']['start']} to {task['window']['end']}. Available "
+            f"telemetry: {telemetry}. Investigate with the tools and submit your ranking."
+        )
     return (
         f"Case {task['case_id']}: a fault was injected into the {task['system']} system at "
         f"{task['inject_time']} (Unix seconds). The standard window is {task['standard_window']['start']} "
@@ -59,4 +78,4 @@ def case_prompt(task):
 
 def full_prompt(task, version=PROMPT_VERSION):
     """System and case prompt in one message, for agent CLIs that take a single prompt."""
-    return system_prompt(version) + "\n\n" + case_prompt(task)
+    return system_prompt(version, task) + "\n\n" + case_prompt(task)

@@ -5,6 +5,14 @@ All notable changes to RCAEval are listed here, newest first. Versions follow th
 release notes live, and the [PyPI releases](https://pypi.org/project/RCAEval/#history).
 A few early versions exist on only one of the two.
 
+## [Unreleased]
+
+### Added
+- `rcaeval-agent export --on-call` writes a task view that hides when the fault started. The
+  agent gets an alert time 1 to 8 minutes after the fault, and only the telemetry around that
+  alert. The standard view is unchanged. See the on-call section of
+  [docs/AGENTS.md](docs/AGENTS.md).
+
 ## [1.12.3] - 2026-11-23
 
 ### Fixed
