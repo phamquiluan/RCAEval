@@ -11,7 +11,7 @@ import json
 import os
 from os.path import join
 
-from RCAEval.agent.toolkit import TOOLS, CaseToolkit
+from RCAEval.agent.toolkit import CaseToolkit, tools_for
 
 INSTRUCTIONS = (
     "Tools for diagnosing one failure case of the RCAEval benchmark. Start with describe_case, "
@@ -30,7 +30,8 @@ def serve(case_dir, record_dir):
 
     os.makedirs(record_dir, exist_ok=True)
     toolkit = CaseToolkit(case_dir)
-    tools = [types.Tool(name=t["name"], description=t["description"], input_schema=t["parameters"]) for t in TOOLS]
+    tools = [types.Tool(name=t["name"], description=t["description"], input_schema=t["parameters"])
+             for t in tools_for(toolkit.task)]
 
     async def on_list_tools(ctx, params):
         return types.ListToolsResult(tools=tools)

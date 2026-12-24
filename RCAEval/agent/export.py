@@ -5,11 +5,15 @@ A case directory in the raw datasets is named after its answer
 The export writes each case under an anonymised id with only its telemetry and
 a task.json, and puts the labels in a separate answers file next to (never
 inside) the task directory.
+
+With on_call, the view also hides when the fault started: the agent gets an
+alert time some minutes after it, and only the telemetry around that alert.
 """
 import csv
 import hashlib
 import json
 import os
+import random
 import shutil
 from os.path import dirname, exists, join, relpath
 
@@ -42,6 +46,12 @@ EXTRA_FILES = {
     "tracets_lat.csv": "tracets_lat.csv",
     "log_templates.json": "cluster_info.json",
 }
+
+# on-call view, in seconds: the alert fires this long after the fault, and the telemetry runs from
+# before the alert (always at least 2 minutes of normal data) to shortly after it
+ALERT_DELAY = (60, 480)
+BEFORE_ALERT = (600, 720)
+AFTER_ALERT = (30, 120)
 
 ANSWER_FORMAT = (
     "Write one JSON line per case to a predictions file: "
@@ -94,11 +104,39 @@ def place(src, dst, copy):
     shutil.copyfile(src, dst)
 
 
-def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=True, data_root=None):
+def on_call_window(case_id, inject_time, last):
+    """(alert_time, start, end), drawn at random but the same on every machine. last: the final metrics sample."""
+    rng = random.Random(f"on-call:{case_id}")
+    alert = min(inject_time + rng.randint(*ALERT_DELAY), last - AFTER_ALERT[0])
+    return alert, alert - rng.randint(*BEFORE_ALERT), min(alert + rng.randint(*AFTER_ALERT), last)
+
+
+def crop(src, dst, start, end):
+    """Write the rows of src between start and end (Unix seconds) to dst."""
+    import pandas as pd
+
+    from RCAEval.agent.toolkit import first_column, to_seconds
+
+    data = pd.read_csv(src, dtype=str, keep_default_na=False)
+    column = first_column(data.columns, ["timestamp", "startTime", "startTimeMillis", "time"])
+    if column == "time":  # a metric or count series: fill gaps first, as the toolkit does on the full file
+        data = data.replace(["", "nan", "NaN", "inf", "-inf"], None).ffill()
+    seconds = to_seconds(data[column])
+    data[(seconds >= start) & (seconds <= end)].to_csv(dst, index=False)
+
+
+def last_sample(metrics_path):
+    import pandas as pd
+
+    return int(pd.read_csv(metrics_path, usecols=["time"])["time"].max())
+
+
+def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=True, data_root=None, on_call=False):
     """Write <out_dir>/<dataset>/ (the task view) and <out_dir>/<dataset>.answers.jsonl.
 
     data_root overrides the dataset's directory (default: DATASET_MAP, relative
-    to the working directory). Returns (task_dir, answers_path).
+    to the working directory). on_call hides the inject time (see the module
+    docstring). Returns (task_dir, answers_path).
     """
     if dataset not in EXPORTABLE:
         raise ValueError(f"cannot export {dataset!r}; choose one of {', '.join(EXPORTABLE)}")
@@ -135,11 +173,20 @@ def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=Tru
         with open(join(src_dir, "inject_time.txt")) as f:
             inject_time = int(f.readlines()[0].strip())
 
-        place(metrics_path, join(case_dir, "metrics.csv"), copy)
+        if on_call:
+            alert_time, start, end = on_call_window(case_id, inject_time, last_sample(metrics_path))
+
+        def add(src, dst):
+            if on_call and dst.endswith(".csv"):
+                crop(src, dst, start, end)
+            else:
+                place(src, dst, copy)
+
+        add(metrics_path, join(case_dir, "metrics.csv"))
         files = {"metrics": "metrics.csv"}
         for name, src_name in EXTRA_FILES.items():
             if exists(join(src_dir, src_name)):
-                place(join(src_dir, src_name), join(case_dir, name), copy)
+                add(join(src_dir, src_name), join(case_dir, name))
                 files[os.path.splitext(name)[0]] = name
 
         indicators = candidate_indicators(metrics_path)
@@ -163,6 +210,9 @@ def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=Tru
             "candidate_indicators": indicators,
             "answer_format": ANSWER_FORMAT,
         }
+        if on_call:
+            del task["inject_time"], task["standard_window"]
+            task.update(alert_time=alert_time, window={"start": start, "end": end})
         with open(join(case_dir, "task.json"), "w") as f:
             json.dump(task, f, indent=2)
 
@@ -178,6 +228,7 @@ def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=Tru
             "indicator_in_candidates": indicator_in_candidates,
             "n_candidate_services": len(services),
             "n_candidate_indicators": len(indicators),
+            **({"inject_time": inject_time} if on_call else {}),
         })
 
     manifest = {
@@ -187,6 +238,7 @@ def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=Tru
         "n_cases": len(case_ids),
         "case_ids": case_ids,
         "answer_format": ANSWER_FORMAT,
+        **({"on_call": True} if on_call else {}),
     }
     with open(join(task_dir, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=2)
