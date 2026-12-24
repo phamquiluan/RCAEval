@@ -34,8 +34,9 @@ with open(args.out, "w") as f:
         data = data.drop(columns=["time.1"], errors="ignore")
         data = data.loc[:, ~data.columns.str.endswith("_latency-50")]
         data = data.replace([np.inf, -np.inf], np.nan).ffill().fillna(0)
-        inject_time = task["inject_time"]
-        half = inject_time - task["standard_window"]["start"]  # seconds = rows at 1 Hz
+        # an on-call task (export --on-call) gives an alert time instead of the inject time
+        inject_time = task.get("inject_time", task.get("alert_time"))
+        half = inject_time - task.get("standard_window", task.get("window"))["start"]  # seconds = rows at 1 Hz
         data = pd.concat([data[data["time"] < inject_time].tail(half),
                           data[data["time"] >= inject_time].head(half)], ignore_index=True)
         data = data.rename(columns=lambda c: c.replace("_latency-90", "_latency"))
