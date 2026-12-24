@@ -204,6 +204,15 @@ def e_diagnosis(
 
 
 def ht(data, inject_time=None, dataset=None, num_loop=None, sli=None, anomalies=None, **kwargs):
+    # Importing PyRCA's graph methods starts a JVM inside this process, even when
+    # only PC is used. The JVM cuts the main thread's stack to its own default
+    # (1 MB on x86-64), and OpenBLAS's threaded matrix inverse, which PC calls,
+    # can need more than that: the process then dies with a segfault. -Xss8m
+    # keeps the usual 8 MB.
+    java_options = os.environ.get("JAVA_TOOL_OPTIONS", "")
+    if "-Xss" not in java_options:
+        os.environ["JAVA_TOOL_OPTIONS"] = f"{java_options} -Xss8m".strip()
+
     from pyrca.analyzers.ht import HT, HTConfig
     from pyrca.graphs.causal.fges import FGES, FGESConfig
     from pyrca.graphs.causal.pc import PC

@@ -5,6 +5,13 @@ All notable changes to RCAEval are listed here, newest first. Versions follow th
 release notes live, and the [PyPI releases](https://pypi.org/project/RCAEval/#history).
 A few early versions exist on only one of the two.
 
+## [Unreleased]
+
+### Fixed
+- `--method ht` could stop with a segmentation fault (exit code -11), which made `test_ht`
+  fail at random in CI. The JVM that PyRCA starts left the main thread too little stack for
+  OpenBLAS's threaded matrix inverse. `ht` now asks the JVM for an 8 MB stack.
+
 ## [1.12.3] - 2026-11-23
 
 ### Fixed
