@@ -7,6 +7,13 @@ A few early versions exist on only one of the two.
 
 ## [Unreleased]
 
+### Added
+- `rcaeval-agent export --on-call` writes a task view that hides when the fault started. The
+  agent gets an alert time 1 to 8 minutes after the fault, and only the telemetry around that
+  alert. It can move the time the tools compare before and after with `split`. The export stops
+  if a case is too short to hide the start (most of RE1). The standard view is unchanged. See the on-call section of
+  [docs/AGENTS.md](docs/AGENTS.md).
+
 ### Fixed
 - `--method ht` could stop with a segmentation fault (exit code -11), which made `test_ht`
   fail at random in CI. The JVM that PyRCA starts left the main thread too little stack for

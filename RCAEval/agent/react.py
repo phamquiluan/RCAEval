@@ -12,9 +12,7 @@ import time
 
 from RCAEval.agent.batch import run_batch
 from RCAEval.agent.prompt import PROMPT_VERSION, case_prompt, system_prompt
-from RCAEval.agent.toolkit import TOOLS, CaseToolkit
-
-TOOL_SPECS = [{"type": "function", "function": t} for t in TOOLS]
+from RCAEval.agent.toolkit import CaseToolkit, tools_for
 
 
 def litellm_completion():
@@ -57,7 +55,7 @@ def run_case(case_dir, model, max_steps=30, max_cost_usd=None, temperature=0.0,
     completion = completion or litellm_completion()
     cost = cost or litellm_cost
     toolkit = CaseToolkit(case_dir)
-    messages = [{"role": "system", "content": system_prompt(prompt_version)},
+    messages = [{"role": "system", "content": system_prompt(prompt_version, toolkit.task)},
                 {"role": "user", "content": case_prompt(toolkit.task)}]
     records = [{"type": "meta", "case_id": toolkit.task["case_id"], "model": model,
                 "prompt_version": prompt_version}]
@@ -66,12 +64,13 @@ def run_case(case_dir, model, max_steps=30, max_cost_usd=None, temperature=0.0,
     stop_reason = None
     started = time.time()
     cache = uses_prompt_cache(model)
+    tool_specs = [{"type": "function", "function": t} for t in tools_for(toolkit.task)]
 
     while stop_reason is None:
         over_budget = max_cost_usd is not None and usage["cost_usd"] >= max_cost_usd
         final_turn = usage["steps"] >= max_steps or over_budget
         kwargs = {"model": model, "messages": with_cache_marks(messages) if cache else messages,
-                  "tools": TOOL_SPECS, "temperature": temperature}
+                  "tools": tool_specs, "temperature": temperature}
         if final_turn:
             messages.append({"role": "user", "content": "Limit reached: call submit now with your best ranking."})
             kwargs["messages"] = with_cache_marks(messages) if cache else messages

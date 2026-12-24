@@ -25,6 +25,8 @@ def main(argv=None):
                    help="the dataset's directory, if not at its default location under data/ (skips the download)")
     p.add_argument("--copy", action="store_true", help="copy telemetry files instead of hardlinking them")
     p.add_argument("--force", action="store_true", help="replace an existing export")
+    p.add_argument("--on-call", action="store_true",
+                   help="hide the inject time: give an alert time after it, and only the telemetry around the alert")
 
     p = sub.add_parser("evaluate", help="score a predictions file")
     p.add_argument("--predictions", required=True, help="predictions JSONL, one line per case")
@@ -90,7 +92,7 @@ def main(argv=None):
 
     if args.subcommand == "export":
         task_dir, answers_path = export(args.dataset, out_dir=args.out, copy=args.copy, force=args.force,
-                                        data_root=args.data_root)
+                                        data_root=args.data_root, on_call=args.on_call)
         print(f"Task view:    {task_dir}  (give this directory, read-only, to the agent)")
         print(f"Answers file: {answers_path}  (keep it out of the agent's reach)")
         return 0

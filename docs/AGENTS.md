@@ -67,6 +67,18 @@ Telemetry files are hardlinked to the originals, never symlinked, because a syml
 - `standard_window` covers the 10 minutes on each side of `inject_time`. Metrics are sampled once per second, and these are the rows `main.py` gives to methods. Your agent may look wider.
 - `candidate_services` and `candidate_indicators` are the closed vocabulary to answer in. They are read from the metrics header the way `main.py` presents it: time columns are removed, p50 latency is dropped, and `*_latency-90` becomes `*_latency`.
 
+### On-call view
+
+The standard view tells the agent when the fault started. A real alert doesn't. `--on-call` hides it:
+
+```bash
+rcaeval-agent export --dataset re2-ob --out agent_tasks_on_call --on-call
+```
+
+`task.json` then has an `alert_time` and a `window` in place of `inject_time` and `standard_window`. The alert comes 1 to 8 minutes after the fault, drawn at random for each case but the same on every machine. The telemetry files are cut to the window: 10 to 12 minutes before the alert, so at least 2 minutes of normal data, to 0.5 to 2 minutes after it. They have to be cut because in the full RE2 files the fault sits at the middle of `metrics.csv`, so the file alone gives the time away. The start time moves to the answers file.
+
+`run`, `run-cli` and `mcp` work on this view as they are. The tools split before and after at the alert, and the prompt says that the fault started some time earlier. Scores on this view are not comparable with the standard one, so report which view you used.
+
 ## 2. Write predictions
 
 Write one JSON line per case:

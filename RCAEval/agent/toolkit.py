@@ -103,6 +103,14 @@ TOOLS = [
 ]
 TOOL_NAMES = [t["name"] for t in TOOLS]
 
+
+def tools_for(task):
+    """TOOLS as this task's agent should read them: an on-call task has an alert time, not an inject time."""
+    if "alert_time" not in task:
+        return TOOLS
+    return [{**t, "description": t["description"].replace("inject time", "alert time").replace("standard window", "window")}
+            for t in TOOLS]
+
 _MASKS = [
     (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I), "<id>"),
     (re.compile(r"\b[0-9a-f]{12,}\b", re.I), "<id>"),
@@ -164,8 +172,10 @@ class CaseToolkit:
         self.case_dir = case_dir
         with open(join(case_dir, "task.json")) as f:
             self.task = json.load(f)
-        self.inject_time = self.task["inject_time"]
-        self.window = self.task["standard_window"]
+        self.on_call = "alert_time" in self.task
+        # the time every tool splits before/after at; an on-call task knows only the alert
+        self.inject_time = self.task["alert_time" if self.on_call else "inject_time"]
+        self.window = self.task["window" if self.on_call else "standard_window"]
         self.calls = []
         self.submission = None
         self._cache = {}
@@ -304,8 +314,8 @@ class CaseToolkit:
         return {
             "case_id": self.task["case_id"],
             "system": self.task["system"],
-            "inject_time": self.inject_time,
-            "standard_window": self.window,
+            **({"alert_time": self.inject_time, "window": self.window} if self.on_call else
+               {"inject_time": self.inject_time, "standard_window": self.window}),
             "telemetry": {k: v for k, v in modalities.items() if self._has(k)},
             "candidate_services": self.task["candidate_services"],
             "n_candidate_metrics": len(self.task["candidate_indicators"]),
@@ -344,8 +354,8 @@ class CaseToolkit:
         return {
             "name": name,
             "series": [[int(b["time"].iloc[0]), round(float(b[name].mean()), 4)] for b in buckets],
-            "before_inject": stats(before),
-            "after_inject": stats(after),
+            "before_alert" if self.on_call else "before_inject": stats(before),
+            "after_alert" if self.on_call else "after_inject": stats(after),
         }
 
     def rank_anomalies(self, modality="metrics", top_k=None):
@@ -362,7 +372,7 @@ class CaseToolkit:
             data = data[(data["time"] >= self.window["start"]) & (data["time"] < self.window["end"])]
             normal, anomal = data[data["time"] < self.inject_time], data[data["time"] >= self.inject_time]
             if normal.empty or anomal.empty:
-                raise ToolError("not enough samples on both sides of the inject time")
+                raise ToolError(f"not enough samples on both sides of the {'alert' if self.on_call else 'inject'} time")
             ranked = []
             for col in data.columns:
                 if col == "time" or data[col].nunique() <= 1:
