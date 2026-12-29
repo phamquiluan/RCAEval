@@ -18,6 +18,11 @@ A few early versions exist on only one of the two.
 - `--method ht` could stop with a segmentation fault (exit code -11), which made `test_ht`
   fail at random in CI. The JVM that PyRCA starts left the main thread too little stack for
   OpenBLAS's threaded matrix inverse. `ht` now asks the JVM for an 8 MB stack.
+- A dataset download that the server rate-limits or fails (HTTP 429 or 5xx, or an HTML page in
+  place of the file) is tried again, up to 5 times, waiting as long as the server asks. Before,
+  the error page was saved as the archive and the download stopped with
+  `zipfile.BadZipFile: File is not a zip file`, which made CI fail at random. A download that
+  still fails now stops with the HTTP status and what the server said, and writes no file.
 
 ## [1.12.3] - 2026-11-23
 

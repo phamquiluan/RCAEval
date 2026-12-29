@@ -1,6 +1,7 @@
 import json
 import sys
 import os
+import time
 from os.path import join
 import requests
 import zipfile
@@ -151,14 +152,60 @@ def convert_adjacency_matrix(adj, node_names):
     return service_adj, services  # services is node_names but for services
 
 
-def download_data(remote_url=None, local_path=None):
-    """Download data from a remote URL."""
+def _not_the_file(response):
+    """Why this response is not the file that was asked for, or None if it is."""
+    if response.status_code >= 400:
+        return f"HTTP {response.status_code}"
+    if "text/html" in response.headers.get("content-type", ""):
+        return "an HTML page instead of the file"
+    return None
+
+
+def _get(remote_url, attempts):
+    """The response to a streamed GET, tried again when the server rate-limits or fails.
+
+    Zenodo allows a fixed number of requests per minute per address, and CI runners
+    share addresses, so a download can be refused through no fault of the caller.
+    """
+    for attempt in range(1, attempts + 1):
+        wait = min(5 * 2 ** attempt, 120)  # 10, 20, 40, 80 s
+        try:
+            response = requests.get(remote_url, stream=True, timeout=60)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == attempts:
+                raise
+            reason = type(e).__name__
+        else:
+            reason = _not_the_file(response)
+            if reason is None:
+                return response
+            # another try helps with rate limiting and server failures, not with e.g. 404
+            retryable = response.status_code == 429 or response.status_code >= 500 or response.status_code < 400
+            if attempt == attempts or not retryable:
+                said = " ".join(response.text[:300].split())
+                raise requests.HTTPError(f"cannot download {remote_url}: {reason}. The server said: {said}",
+                                         response=response)
+            retry_after = response.headers.get("Retry-After", "")
+            if retry_after.isdigit():  # the server says when it will take requests again
+                wait = min(int(retry_after) + 1, 120)
+            response.close()
+        print(f"Downloading {remote_url} failed ({reason}); trying again in {wait} s (attempt {attempt} of {attempts})")
+        time.sleep(wait)
+
+
+def download_data(remote_url=None, local_path=None, attempts=5):
+    """Download data from a remote URL.
+
+    A request that the server rate-limits or fails is tried again, up to `attempts`
+    times. If it still fails, this raises `requests.HTTPError` and writes nothing,
+    instead of saving the server's error page as the file.
+    """
     if remote_url is None:
         remote_url = "https://github.com/phamquiluan/baro/releases/download/0.0.4/simple_data.csv"
     if local_path is None:
         local_path = "data.csv"
 
-    response = requests.get(remote_url, stream=True)
+    response = _get(remote_url, attempts)
     total_size_in_bytes = int(response.headers.get("content-length", 0))
     block_size = 1024 # 1 Kibibyte
 

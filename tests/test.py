@@ -20,6 +20,53 @@ def test_rq2_script():
     assert result.returncode == 0, f"Script failed with return code {result.returncode}\nOutput: {result.stdout}\nError: {result.stderr}"
 
 
+class _Response:
+    """A stand-in for the response of requests.get(..., stream=True)."""
+
+    def __init__(self, status_code, body, headers=None):
+        self.status_code, self.body, self.text = status_code, body, body.decode()
+        self.headers = {"content-length": str(len(body)), **(headers or {})}
+
+    def iter_content(self, block_size):
+        yield self.body
+
+    def close(self):
+        pass
+
+
+def _serve(monkeypatch, responses):
+    """Make download_data get these responses in turn. Returns the list of waits between tries."""
+    import RCAEval.utility as utility
+
+    waits = []
+    monkeypatch.setattr(utility.requests, "get", lambda url, **kwargs: responses.pop(0))
+    monkeypatch.setattr(utility.time, "sleep", waits.append)
+    return waits
+
+
+def test_a_rate_limited_download_is_tried_again(monkeypatch, tmp_path):
+    from RCAEval.utility import download_data
+
+    refused = _Response(429, b"<html>Too Many Requests</html>", {"Retry-After": "59", "content-type": "text/html"})
+    waits = _serve(monkeypatch, [refused, _Response(503, b"busy"), _Response(200, b"PK-the-archive")])
+    download_data("https://example.org/data.zip", str(tmp_path / "data.zip"))
+    assert (tmp_path / "data.zip").read_bytes() == b"PK-the-archive"
+    assert waits == [60, 20]  # what the server asked for, then the default for a second try
+
+
+@pytest.mark.parametrize("status, tries", [(429, 5), (200, 5), (404, 1)])
+def test_a_failed_download_does_not_save_the_error_page(monkeypatch, tmp_path, status, tries):
+    # saved under the archive's name, the page made the caller stop with "File is not a zip file"
+    import requests
+    from RCAEval.utility import download_data
+
+    pages = [_Response(status, b"<html>Sorry, not now</html>", {"content-type": "text/html"}) for _ in range(5)]
+    waits = _serve(monkeypatch, pages)
+    with pytest.raises(requests.HTTPError, match="Sorry, not now"):
+        download_data("https://example.org/data.zip", str(tmp_path / "data.zip"))
+    assert len(waits) == tries - 1 and not (tmp_path / "data.zip").exists()
+
+
 def test_multi_source():
     import pandas as pd
     from RCAEval.e2e import mmbaro, mmcirca
