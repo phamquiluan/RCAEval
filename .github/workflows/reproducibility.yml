@@ -28,5 +28,13 @@ jobs:
         python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
         python -m pip install .[default]
 
+    # The dataset on Zenodo never changes, so it is downloaded once and kept in the cache.
+    # Without this every job of every run pulls it again, and Zenodo rate-limits the runners.
+    - name: Restore the Online Boutique dataset
+      uses: actions/cache@v6
+      with:
+        path: data/online-boutique
+        key: online-boutique-zenodo-13305663
+
     - name: Reproduce BARO performance on the Online Boutique dataset 
       run: python main.py --method baro --dataset online-boutique
