@@ -75,9 +75,12 @@ The standard view tells the agent when the fault started. A real alert doesn't. 
 rcaeval-agent export --dataset re2-ob --out agent_tasks_on_call --on-call
 ```
 
-`task.json` then has an `alert_time` and a `window` in place of `inject_time` and `standard_window`. The alert comes 1 to 8 minutes after the fault, drawn at random for each case but the same on every machine. The telemetry files are cut to the window: 10 to 12 minutes before the alert, so at least 2 minutes of normal data, to 0.5 to 2 minutes after it. They have to be cut because in the full RE2 files the fault sits at the middle of `metrics.csv`, so the file alone gives the time away. The start time moves to the answers file.
+`task.json` then has an `alert_time` and a `window` in place of `inject_time` and `standard_window`. The alert comes 1 to 8 minutes after the fault, drawn at random for each case but the same on every machine. The draw is seeded with a hash of the case's full metrics file, which the agent never gets, so it cannot be redone from `task.json`. The telemetry files are cut to the window: 10 to 12 minutes before the alert, so at least 2 minutes of normal data, to 0.5 to 2 minutes after it. They have to be cut because in the full RE2 files the fault sits at the middle of `metrics.csv`, so the file alone gives the time away. The start time moves to the answers file.
 
-`run`, `run-cli` and `mcp` work on this view as they are. The tools split before and after at the alert, and the prompt says that the fault started some time earlier. Scores on this view are not comparable with the standard one, so report which view you used.
+`run`, `run-cli` and `mcp` work on this view as they are. The tools split before and after at the alert, so the "before" side holds some minutes of faulty data. `get_metric`, `rank_anomalies`, `search_logs` and `trace_summary` therefore take a `split` time, and the prompt tells the agent to move it once it has an idea of when the fault started. Scores on this view are not comparable with the standard one, so report which view you used.
+
+- **Datasets:** a case needs up to 11 minutes of data before the fault. RE2 and RE3 have that. Most RE1 cases don't: their file would start at its original first row, which gives the start away, so the export stops with an error.
+- **Disk:** the cut files are new files, not hardlinks. RE2-OB takes about 4.1 GB and 3 minutes.
 
 ## 2. Write predictions
 
