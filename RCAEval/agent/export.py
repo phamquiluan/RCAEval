@@ -104,9 +104,9 @@ def place(src, dst, copy):
     shutil.copyfile(src, dst)
 
 
-def on_call_window(case_id, inject_time, last):
-    """(alert_time, start, end), drawn at random but the same on every machine. last: the final metrics sample."""
-    rng = random.Random(f"on-call:{case_id}")
+def on_call_window(seed, inject_time, last):
+    """(alert_time, start, end), drawn at random from seed. last: the final metrics sample."""
+    rng = random.Random(f"on-call:{seed}")
     alert = min(inject_time + rng.randint(*ALERT_DELAY), last - AFTER_ALERT[0])
     return alert, alert - rng.randint(*BEFORE_ALERT), min(alert + rng.randint(*AFTER_ALERT), last)
 
@@ -125,10 +125,32 @@ def crop(src, dst, start, end):
     data[(seconds >= start) & (seconds <= end)].to_csv(dst, index=False)
 
 
-def last_sample(metrics_path):
+def read_inject_time(metrics_path):
+    with open(join(dirname(metrics_path), "inject_time.txt")) as f:
+        return int(f.readlines()[0].strip())
+
+
+def on_call_windows(by_source):
+    """{source: on_call_window}. Raises ValueError if a case has too little data before the fault."""
     import pandas as pd
 
-    return int(pd.read_csv(metrics_path, usecols=["time"])["time"].max())
+    windows, too_short = {}, []
+    for source, metrics_path in by_source.items():
+        # The seed must be the same on every machine but out of the agent's reach, or the agent can redo
+        # the draw. The case id is in task.json, and the source path is one of a short public list that names
+        # the answers. The full metrics file is neither: the agent only gets a cut of it.
+        with open(metrics_path, "rb") as f:
+            seed = hashlib.sha256(f.read()).hexdigest()
+        times = pd.read_csv(metrics_path, usecols=["time"])["time"]
+        windows[source] = on_call_window(seed, read_inject_time(metrics_path), int(times.max()))
+        if windows[source][1] < times.min():
+            too_short.append(source)
+    if too_short:
+        raise ValueError(
+            f"--on-call cannot hide the inject time in {len(too_short)} of {len(by_source)} cases: the window around "
+            f"the alert starts before their first sample, so the file's first row would give the time away "
+            f"(e.g. {too_short[0]})")
+    return windows
 
 
 def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=True, data_root=None, on_call=False):
@@ -149,6 +171,7 @@ def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=Tru
     if not paths:
         raise FileNotFoundError(f"no cases (data.csv, simple_data.csv or simple_metrics.csv) under {data_root}")
     by_source = {relpath(dirname(p), data_root).replace(os.sep, "/"): p for p in paths}
+    windows = on_call_windows(by_source) if on_call else {}  # before anything is written or replaced
 
     task_dir = join(out_dir, dataset)
     answers_path = join(out_dir, f"{dataset}.answers.jsonl")
@@ -170,11 +193,9 @@ def export(dataset, out_dir="agent_tasks", copy=False, force=False, download=Tru
         os.makedirs(case_dir)
 
         service, fault, _ = case_labels(metrics_path)
-        with open(join(src_dir, "inject_time.txt")) as f:
-            inject_time = int(f.readlines()[0].strip())
-
+        inject_time = read_inject_time(metrics_path)
         if on_call:
-            alert_time, start, end = on_call_window(case_id, inject_time, last_sample(metrics_path))
+            alert_time, start, end = windows[source]
 
         def add(src, dst):
             if on_call and dst.endswith(".csv"):

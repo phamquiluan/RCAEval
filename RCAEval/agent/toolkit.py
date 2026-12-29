@@ -104,12 +104,23 @@ TOOLS = [
 TOOL_NAMES = [t["name"] for t in TOOLS]
 
 
+# the tools that compare before and after; on an on-call task the agent can move the time they split at
+SPLIT_TOOLS = ("get_metric", "rank_anomalies", "search_logs", "trace_summary")
+SPLIT = {"type": "integer", "description": (
+    "Unix seconds: compare before and after this time instead of the alert time, e.g. when you think the fault started.")}
+
+
 def tools_for(task):
     """TOOLS as this task's agent should read them: an on-call task has an alert time, not an inject time."""
     if "alert_time" not in task:
         return TOOLS
-    return [{**t, "description": t["description"].replace("inject time", "alert time").replace("standard window", "window")}
-            for t in TOOLS]
+    tools = []
+    for t in TOOLS:
+        t = {**t, "description": t["description"].replace("inject time", "alert time").replace("standard window", "window")}
+        if t["name"] in SPLIT_TOOLS:
+            t["parameters"] = {**t["parameters"], "properties": {**t["parameters"]["properties"], "split": SPLIT}}
+        tools.append(t)
+    return tools
 
 _MASKS = [
     (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I), "<id>"),
@@ -173,7 +184,7 @@ class CaseToolkit:
         with open(join(case_dir, "task.json")) as f:
             self.task = json.load(f)
         self.on_call = "alert_time" in self.task
-        # the time every tool splits before/after at; an on-call task knows only the alert
+        # the time tools split before/after at; an on-call task knows only the alert, and its agent can pass another
         self.inject_time = self.task["alert_time" if self.on_call else "inject_time"]
         self.window = self.task["window" if self.on_call else "standard_window"]
         self.calls = []
@@ -189,7 +200,7 @@ class CaseToolkit:
         try:
             if name not in TOOL_NAMES:
                 raise ToolError(f"unknown tool {name!r}; tools: {', '.join(TOOL_NAMES)}")
-            allowed = next(t for t in TOOLS if t["name"] == name)["parameters"]["properties"]
+            allowed = next(t for t in tools_for(self.task) if t["name"] == name)["parameters"]["properties"]
             unknown = sorted(set(args) - set(allowed))
             if unknown:
                 raise ToolError(f"unknown argument(s) for {name}: {', '.join(unknown)}")
@@ -230,6 +241,15 @@ class CaseToolkit:
         if end <= start:
             raise ToolError("end must be after start")
         return start, end
+
+    def _split(self, split):
+        """The time to compare before and after at: the agent's split, else the inject or alert time."""
+        if split is None:
+            return self.inject_time
+        split = int(float(split))
+        if not self.window["start"] < split < self.window["end"]:
+            raise ToolError(f"split must be inside the window, {self.window['start']} to {self.window['end']}")
+        return split
 
     def metrics(self):
         """metrics.csv prepared as main.py prepares it for methods."""
@@ -334,7 +354,8 @@ class CaseToolkit:
             grouped.setdefault(s, []).append(indicator)
         return {"metrics_by_service": grouped}
 
-    def get_metric(self, name, start=None, end=None, points=None):
+    def get_metric(self, name, start=None, end=None, points=None, split=None):
+        split = self._split(split)
         data = self.metrics()
         if name not in data.columns or name == "time":
             close = difflib.get_close_matches(name, [c for c in data.columns if c != "time"], n=5)
@@ -345,8 +366,8 @@ class CaseToolkit:
         if rows.empty:
             raise ToolError("no samples in that time range")
         buckets = [rows.iloc[idx] for idx in np.array_split(np.arange(len(rows)), min(points, len(rows))) if len(idx)]
-        before = rows[rows["time"] < self.inject_time][name]
-        after = rows[rows["time"] >= self.inject_time][name]
+        before = rows[rows["time"] < split][name]
+        after = rows[rows["time"] >= split][name]
 
         def stats(s):
             return {"mean": round(float(s.mean()), 4), "max": round(float(s.max()), 4)} if len(s) else None
@@ -354,25 +375,28 @@ class CaseToolkit:
         return {
             "name": name,
             "series": [[int(b["time"].iloc[0]), round(float(b[name].mean()), 4)] for b in buckets],
-            "before_alert" if self.on_call else "before_inject": stats(before),
-            "after_alert" if self.on_call else "after_inject": stats(after),
+            **({"split": split, "before": stats(before), "after": stats(after)} if self.on_call else
+               {"before_inject": stats(before), "after_inject": stats(after)}),
         }
 
-    def rank_anomalies(self, modality="metrics", top_k=None):
+    def rank_anomalies(self, modality="metrics", top_k=None, split=None):
+        split = self._split(split)
         top_k = clamp(top_k, 20, 1, 100)
         if modality == "metrics":
             from RCAEval.e2e.baro import baro
 
-            scores = baro(self.standard_metrics(), self.inject_time, dataset=self.task["dataset"])["scores"]
+            # an on-call file holds only the window; the standard cut would drop rows after an early split
+            data = self.metrics() if self.on_call else self.standard_metrics()
+            scores = baro(data, split, dataset=self.task["dataset"])["scores"]
             ranked = [{"name": n, "score": round(s, 3)} for n, s in scores.items()]
         elif modality in ("logs", "trace_latency", "trace_errors"):
             source = {"logs": "logts", "trace_latency": "tracets_lat", "trace_errors": "tracets_err"}[modality]
             self._require(source, f"{modality.replace('_', ' ')} time series")
             data = self.series(source)
             data = data[(data["time"] >= self.window["start"]) & (data["time"] < self.window["end"])]
-            normal, anomal = data[data["time"] < self.inject_time], data[data["time"] >= self.inject_time]
+            normal, anomal = data[data["time"] < split], data[data["time"] >= split]
             if normal.empty or anomal.empty:
-                raise ToolError(f"not enough samples on both sides of the {'alert' if self.on_call else 'inject'} time")
+                raise ToolError(f"not enough samples on both sides of the {'split' if self.on_call else 'inject'} time")
             ranked = []
             for col in data.columns:
                 if col == "time" or data[col].nunique() <= 1:
@@ -386,9 +410,11 @@ class CaseToolkit:
             ranked.sort(key=lambda r: r["score"], reverse=True)
         else:
             raise ToolError("modality must be metrics, logs, trace_latency or trace_errors")
-        return {"modality": modality, "ranked": ranked[:top_k], "n_series": len(ranked)}
+        return {"modality": modality, **({"split": split} if self.on_call else {}),
+                "ranked": ranked[:top_k], "n_series": len(ranked)}
 
-    def search_logs(self, service=None, pattern=None, start=None, end=None, limit=None):
+    def search_logs(self, service=None, pattern=None, start=None, end=None, limit=None, split=None):
+        split = self._split(split)
         self._require("logs", "logs")
         start, end = self._window(start, end)
         limit = clamp(limit, 20, 1, 50)
@@ -403,7 +429,7 @@ class CaseToolkit:
                 raise ToolError(f"invalid regex: {e}")
         if rows.empty:
             return {"matches": 0, "groups": []}
-        rows = rows.assign(pattern=rows["message"].map(mask_message), after=rows["t"] >= self.inject_time)
+        rows = rows.assign(pattern=rows["message"].map(mask_message), after=rows["t"] >= split)
         groups = []
         for (svc, pat), g in rows.groupby(["service", "pattern"], sort=False):
             n_after = int(g["after"].sum())
@@ -417,7 +443,8 @@ class CaseToolkit:
         groups.sort(key=lambda r: (r["after"] - r["before"], r["after"]), reverse=True)
         return {"matches": len(rows), "n_groups": len(groups), "groups": groups[:limit]}
 
-    def trace_summary(self, service=None, start=None, end=None, top_k=None):
+    def trace_summary(self, service=None, start=None, end=None, top_k=None, split=None):
+        split = self._split(split)
         self._require("traces", "traces")
         start, end = self._window(start, end)
         top_k = clamp(top_k, 20, 1, 100)
@@ -443,7 +470,7 @@ class CaseToolkit:
 
         table = []
         for (svc, op), g in rows.groupby(["service", "operation"], sort=False):
-            before, after = side(g[g["t"] < self.inject_time]), side(g[g["t"] >= self.inject_time])
+            before, after = side(g[g["t"] < split]), side(g[g["t"] >= split])
             change = 0.0
             if before and after:
                 change = after["p90_ms"] / max(before["p90_ms"], 1e-3)

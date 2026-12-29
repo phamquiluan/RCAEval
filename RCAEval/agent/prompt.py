@@ -66,7 +66,9 @@ def case_prompt(task):
         return (
             f"Case {task['case_id']}: an alert fired on the {task['system']} system at {task['alert_time']} (Unix "
             f"seconds). You have telemetry from {task['window']['start']} to {task['window']['end']}. Available "
-            f"telemetry: {telemetry}. Investigate with the tools and submit your ranking."
+            f"telemetry: {telemetry}. The tools compare before and after the alert, so some of \"before\" is already "
+            "faulty; once you have an idea of when the fault started, pass that time as split. Investigate with the "
+            "tools and submit your ranking."
         )
     return (
         f"Case {task['case_id']}: a fault was injected into the {task['system']} system at "

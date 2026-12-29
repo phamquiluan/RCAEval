@@ -1,4 +1,5 @@
 """Tests for the on-call task view (rcaeval-agent export --on-call): nothing the agent sees gives the fault start away."""
+import hashlib
 import json
 import os
 from os.path import join
@@ -7,19 +8,23 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from agent_synthetic import INJECT, make_dataset
+from agent_synthetic import INJECT, exported_case, make_dataset
 from RCAEval.agent import react
 from RCAEval.agent.export import AFTER_ALERT, ALERT_DELAY, BEFORE_ALERT, crop, export, on_call_window
 from RCAEval.agent.prompt import SYSTEM_PROMPTS, full_prompt
 from RCAEval.agent.toolkit import CaseToolkit, to_seconds, tools_for
 
 
-@pytest.fixture
-def on_call(tmp_path):
-    data_root = make_dataset(str(tmp_path / "raw"), faults=(("cartservice", "cpu"),))
+def export_on_call(tmp_path):
+    data_root = make_dataset(str(tmp_path / "raw"), faults=(("cartservice", "cpu"),), before=720, after=720)
     task_dir, answers_path = export("re2-ob", out_dir=str(tmp_path / "out"), data_root=data_root, on_call=True)
     answer = json.loads(open(answers_path).readline())
     return join(task_dir, "cases", answer["case_id"]), answer
+
+
+@pytest.fixture
+def on_call(tmp_path):
+    return export_on_call(tmp_path)
 
 
 def test_the_fault_has_no_fixed_place_in_the_window():
@@ -34,6 +39,56 @@ def test_the_fault_has_no_fixed_place_in_the_window():
         assert INJECT - start >= 120 and BEFORE_ALERT[0] <= alert - start <= BEFORE_ALERT[1]
         assert AFTER_ALERT[0] <= end - alert <= AFTER_ALERT[1] and end <= last
     assert windows == [on_call_window(f"re2-ob-{i:04d}", INJECT, last) for i in range(200)]
+
+
+def test_the_draw_cannot_be_redone_from_what_the_agent_knows(on_call):
+    # a seed the agent can see gives the start; the source path is worse, as trying the public list of paths
+    # until the window matches gives the answer itself
+    case_dir, answer = on_call
+    task = json.load(open(join(case_dir, "task.json")))
+    drawn = (task["alert_time"], task["window"]["start"], task["window"]["end"])
+    known = [task["case_id"], task["dataset"], answer["source"], f"{task['dataset']}:{answer['source']}",
+             open(join(case_dir, "metrics.csv")).read()]
+    known += [hashlib.sha256(k.encode()).hexdigest() for k in known]
+    for seed in known:
+        assert on_call_window(seed, INJECT, INJECT + 719) != drawn, seed[:80]
+
+
+def test_a_case_too_short_to_hide_the_start_stops_the_export(tmp_path):
+    # its file would begin at the original first row, a fixed time before the fault (most of RE1)
+    data_root = make_dataset(str(tmp_path / "raw"), before=100, after=720)
+    out = tmp_path / "out"
+    export("re1-ob", out_dir=str(out), data_root=data_root)
+    with pytest.raises(ValueError, match="2 of 2 cases"):
+        export("re1-ob", out_dir=str(out), data_root=data_root, on_call=True, force=True)
+    assert (out / "re1-ob" / "manifest.json").exists()  # stopped before replacing the earlier export
+
+
+def test_the_agent_can_move_the_split(monkeypatch, tmp_path):
+    monkeypatch.setattr("RCAEval.agent.export.ALERT_DELAY", (480, 480))  # most of "before" is faulty
+    toolkit = CaseToolkit(export_on_call(tmp_path)[0])
+    alert = toolkit.task["alert_time"]
+
+    def shift(**split):
+        m = toolkit.call("get_metric", {"name": "cartservice_cpu", **split})
+        return m["split"], m["after"]["mean"] - m["before"]["mean"]
+
+    assert shift()[0] == alert and shift() == shift(split=alert)
+    assert shift(split=INJECT)[1] == pytest.approx(9, abs=0.1)
+    assert shift()[1] < shift(split=INJECT)[1]
+    for modality, name in (("metrics", "cartservice_cpu"), ("logs", "checkoutservice_1"),
+                           ("trace_latency", "cartservice_GetCart"), ("trace_errors", "cartservice_GetCart")):
+        score = {s: next(r["score"] for r in toolkit.call("rank_anomalies", {"modality": modality, "split": s})["ranked"]
+                         if r["name"] == name) for s in (INJECT, alert)}
+        assert score[INJECT] > score[alert], modality
+    errors = toolkit.call("search_logs", {"pattern": "refused", "split": INJECT})["groups"][0]
+    assert errors["before"] == 0 < toolkit.call("search_logs", {"pattern": "refused"})["groups"][0]["before"]
+    cart = toolkit.call("trace_summary", {"service": "cartservice", "split": INJECT})["rows"][0]
+    assert cart["before"]["errors"] == 0 < cart["after"]["errors"]
+
+    assert "inside the window" in toolkit.call("get_metric", {"name": "cartservice_cpu", "split": 5})["error"]
+    standard = CaseToolkit(exported_case(tmp_path / "standard")[0])
+    assert "unknown argument" in standard.call("get_metric", {"name": "cartservice_cpu", "split": INJECT})["error"]
 
 
 def test_every_file_is_cut_to_the_window(on_call):

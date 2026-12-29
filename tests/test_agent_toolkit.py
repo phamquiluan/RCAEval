@@ -9,7 +9,7 @@ import pytest
 
 from agent_synthetic import INJECT, START, exported_case
 from RCAEval.agent.export import export
-from RCAEval.agent.toolkit import TOOLS, CaseToolkit, cap, mask_message
+from RCAEval.agent.toolkit import CaseToolkit, cap, mask_message, tools_for
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def toolkit(tmp_path):
 
 
 def test_registry_matches_the_tool_methods():
-    for tool in TOOLS:
+    for tool in tools_for({"alert_time": 0}):  # the on-call registry: TOOLS plus the split argument
         params = inspect.signature(getattr(CaseToolkit, tool["name"])).parameters
         declared = set(tool["parameters"]["properties"])
         assert declared == set(params) - {"self"}, tool["name"]
